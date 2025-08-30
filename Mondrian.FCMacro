@@ -1,0 +1,130 @@
+# -*- coding: utf-8 -*-
+# Mondrian-style generator for FreeCAD
+# Creates a black base "line" layer at the lowest Z,
+# then colored tiles inset from cell borders to leave thick black lines.
+#
+# Tested with FreeCAD 0.21/0.22
+
+import FreeCAD as App
+import FreeCADGui as Gui
+import Part
+import Draft
+import random
+
+# -------------------------
+# Parameters (tweak freely)
+# -------------------------
+WIDTH        = 200.0   # mm – overall X size
+HEIGHT       = 140.0   # mm – overall Y size
+DEPTH        = 4       # recursion depth (2–5 is nice)
+MIN_SIZE     = 22.0    # mm – minimum cell size to split
+LINE_WIDTH   = 6.0     # mm – visual line thickness (black “grout”)
+BASE_Z       = 1.2     # mm – height of the black base (lines)
+TILE_Z_MIN   = 2.0     # mm – min tile total height above 0 (must be > BASE_Z to rise above)
+TILE_Z_MAX   = 4.5     # mm – max tile total height above 0
+RANDOM_SEED  = None    # set to an int for reproducible patterns, or None
+
+# Mondrian-ish palette (RGB 0..1)
+PALETTE = [
+    (1.0, 0.0, 0.0),  # red
+    (0.0, 0.0, 1.0),  # blue
+    (1.0, 1.0, 0.0),  # yellow
+    (1.0, 1.0, 1.0),  # white
+    (1.0, 1.0, 1.0),  # white (weighted)
+]
+
+# -------------------------
+# Setup
+# -------------------------
+if RANDOM_SEED is not None:
+    random.seed(RANDOM_SEED)
+
+doc = App.ActiveDocument
+if not doc:
+    doc = App.newDocument("Mondrian")
+
+# make a container group
+root_grp = doc.addObject("App::DocumentObjectGroup", "Mondrian")
+
+# -------------------------
+# Utilities
+# -------------------------
+def rect_subdivide(x, y, w, h, depth, out_list):
+    """Recursively divide a rectangle into a list of leaf rects."""
+    # Stop if too small or depth exhausted
+    if depth <= 0 or (w < 2*MIN_SIZE and h < 2*MIN_SIZE):
+        out_list.append((x, y, w, h))
+        return
+
+    # Decide split orientation
+    split_vertical = (w > h) if random.random() < 0.7 else (random.random() < 0.5)
+    if split_vertical and w >= 2*MIN_SIZE:
+        # vertical split
+        s = random.uniform(MIN_SIZE, w - MIN_SIZE)
+        rect_subdivide(x, y, s, h, depth - 1, out_list)
+        rect_subdivide(x + s, y, w - s, h, depth - 1, out_list)
+    elif (not split_vertical) and h >= 2*MIN_SIZE:
+        # horizontal split
+        s = random.uniform(MIN_SIZE, h - MIN_SIZE)
+        rect_subdivide(x, y, w, s, depth - 1, out_list)
+        rect_subdivide(x, y + s, w, h - s, depth - 1, out_list)
+    else:
+        # cannot split further in chosen orientation
+        out_list.append((x, y, w, h))
+
+def make_box(name, x, y, w, h, z, color=None):
+    """Create a Part Box at (x,y,0) with size (w,h,z)."""
+    box = doc.addObject("Part::Box", name)
+    box.Length = w
+    box.Width  = h
+    box.Height = z
+    # Placement: shift to XY
+    box.Placement.Base = App.Vector(x, y, 0)
+    if color is not None and hasattr(box.ViewObject, "ShapeColor"):
+        box.ViewObject.DisplayMode = "Flat Lines"
+        box.ViewObject.ShapeColor  = color
+        box.ViewObject.LineColor   = (0, 0, 0)
+    return box
+
+# -------------------------
+# Build geometry
+# -------------------------
+
+# 1) Black base plate — this becomes the “line” layer visible between tiles
+base = make_box("Base_Black", 0, 0, WIDTH, HEIGHT, BASE_Z, color=(0, 0, 0))
+root_grp.addObject(base)
+
+# 2) Subdivide area into leaf rectangles
+leaves = []
+rect_subdivide(0.0, 0.0, WIDTH, HEIGHT, DEPTH, leaves)
+
+# 3) For each leaf, create a colored tile, inset so the base shows around it
+inset = LINE_WIDTH * 0.5  # inset each cell by half the desired line width
+tile_grp = doc.addObject("App::DocumentObjectGroup", "Tiles")
+root_grp.addObject(tile_grp)
+
+for i, (x, y, w, h) in enumerate(leaves):
+    # inset box — ensures a LINE_WIDTH gap (because two neighbors each inset by LINE_WIDTH/2)
+    ix = x + inset
+    iy = y + inset
+    iw = max(0.0, w - 2*inset)
+    ih = max(0.0, h - 2*inset)
+
+    # Skip too small after inset
+    if iw <= 0.01 or ih <= 0.01:
+        continue
+
+    # Height: ensure it's at least a hair above BASE_Z, and vary slightly
+    tile_z = random.uniform(TILE_Z_MIN, TILE_Z_MAX)
+    if tile_z <= BASE_Z + 0.1:
+        tile_z = BASE_Z + 0.5
+
+    color = random.choice(PALETTE)
+
+    tile = make_box(f"Tile_{i:03d}", ix, iy, iw, ih, tile_z, color=color)
+    # Lift tiles so they start at Z=0 (sitting on base); base is visible because tiles are inset
+    # (Boxes start from Z=0 by default, so nothing else to do.)
+    tile_grp.addObject(tile)
+
+doc.recompute()
+Gui.SendMsgToActiveView("ViewFit")
