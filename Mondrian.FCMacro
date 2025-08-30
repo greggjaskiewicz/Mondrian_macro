@@ -3,7 +3,7 @@
 # Creates a black base "line" layer at the lowest Z,
 # then colored tiles inset from cell borders to leave thick black lines.
 #
-# Tested with FreeCAD 0.21/0.22
+# Tested with FreeCAD 1.1
 
 import FreeCAD as App
 import FreeCADGui as Gui
